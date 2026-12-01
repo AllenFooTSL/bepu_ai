@@ -1584,92 +1584,91 @@
       }
 
       async function callGeminiMealBreakdown(textInput, diffInput, photoDataUrl) {
-        const apiKey = String(state.geminiApiKey || '').trim();
-        if (!apiKey) return null;
+  const chosenModel = SUPPORTED_MODELS.includes(state.geminiModel)
+    ? state.geminiModel
+    : 'gemini-3.5-flash-lite';
+  const promptText = [
+    'You are Bepu, a warm food companion familiar with Singapore hawker and international foods.',
+    'Analyze the meal photo and/or description. Break down EVERY distinct food and drink component mentioned (including drinks, eggs, bread/toast, spreads like butter or honey, and sides). Apply any meal difference note specifically to the affected component rather than scaling every item blindly.',
+    'If uncertain, set uncertain: true and provide one short clarificationQuestion (max 15 words). Do not fabricate exact precision.',
+    'Return ONLY valid JSON with shape:',
+    '{"uncertain": boolean, "clarificationQuestion": string, "items": [{"name": string, "adjustmentNote": string, "calories": number, "protein": number, "carbs": number, "fat": number, "swaps": [{"name": string, "calories": number, "protein": number, "carbs": number, "fat": number}]}]}',
+    `Meal description: ${textInput || '(none)'}`,
+    `Anything different about meal: ${diffInput || '(none)'}`,
+  ].join('\n');
 
-        const chosenModel = SUPPORTED_MODELS.includes(state.geminiModel) ? state.geminiModel : 'gemini-3.5-flash-lite';
-        const promptText = [
-          'You are Bepu, a warm food companion familiar with Singapore hawker and international foods.',
-          'Analyze the meal photo and/or description. Apply any meal difference note specifically to the affected component rather than scaling every item blindly.',
-          'If uncertain, set uncertain: true and provide one short clarificationQuestion (max 15 words). Do not fabricate exact precision.',
-          'Return ONLY valid JSON with shape:',
-          '{"uncertain": boolean, "clarificationQuestion": string, "items": [{"name": string, "adjustmentNote": string, "calories": number, "protein": number, "carbs": number, "fat": number, "swaps": [{"name": string, "calories": number, "protein": number, "carbs": number, "fat": number}]}]}',
-          `Meal description: ${textInput || '(none)'}`,
-          `Anything different about meal: ${diffInput || '(none)'}`,
-        ].join('\n');
+  const parts = [{ text: promptText }];
+  if (photoDataUrl && photoDataUrl.startsWith('data:image/')) {
+    const match = photoDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (match) {
+      parts.push({
+        inlineData: {
+          mimeType: match[1],
+          data: match[2],
+        },
+      });
+    }
+  }
 
-        const parts = [{ text: promptText }];
-        if (photoDataUrl && photoDataUrl.startsWith('data:image/')) {
-          const match = photoDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-          if (match) {
-            parts.push({
-              inlineData: {
-                mimeType: match[1],
-                data: match[2],
-              },
-            });
-          }
-        }
+  const resp = await fetch('/api/gemini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: chosenModel,
+      contents: [{ role: 'user', parts }],
+    }),
+  });
+  if (!resp.ok) {
+    throw new Error(`Gemini request failed (status ${resp.status})`);
+  }
+  const data = await resp.json();
+  const candidateText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  const parsed = extractJsonObject(candidateText);
+  if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) {
+    throw new Error('Could not read a valid meal breakdown from the AI response.');
+  }
 
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-          }),
-        });
-        if (!resp.ok) {
-          throw new Error(`Gemini request failed (status ${resp.status})`);
-        }
-        const data = await resp.json();
-        const candidateText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-        const parsed = extractJsonObject(candidateText);
-        if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) {
-          throw new Error('Could not read a valid meal breakdown from the AI response.');
-        }
+  const items = parsed.items
+    .map((it, idx) => {
+      const cal = Number(it.calories);
+      const pro = Number(it.protein);
+      const carb = Number(it.carbs);
+      const fat = Number(it.fat);
+      if (!Number.isFinite(cal) || cal < 0 || cal > 4000) return null;
+      return {
+        id: `ai-comp-${Date.now()}-${idx}`,
+        name: String(it.name || 'Dish Item').slice(0, 80),
+        adjustmentNote: String(it.adjustmentNote || 'Estimated').slice(0, 50),
+        calories: Math.round(cal),
+        protein: Number.isFinite(pro) && pro >= 0 ? Math.round(pro) : 0,
+        carbs: Number.isFinite(carb) && carb >= 0 ? Math.round(carb) : 0,
+        fat: Number.isFinite(fat) && fat >= 0 ? Math.round(fat) : 0,
+        swaps: Array.isArray(it.swaps) && it.swaps.length
+          ? it.swaps.slice(0, 4).map((s) => ({
+            name: String(s.name || 'Alternative Dish'),
+            baseCalories: Math.max(0, Math.round(Number(s.calories || 300))),
+            baseProtein: Math.max(0, Math.round(Number(s.protein || 20))),
+            baseCarbs: Math.max(0, Math.round(Number(s.carbs || 30))),
+            baseFat: Math.max(0, Math.round(Number(s.fat || 10))),
+          }))
+          : HAWKER_CATALOG.uncertain_item.swaps.map((s) => ({ ...s })),
+      };
+    })
+    .filter(Boolean);
 
-        const items = parsed.items
-          .map((it, idx) => {
-            const cal = Number(it.calories);
-            const pro = Number(it.protein);
-            const carb = Number(it.carbs);
-            const fat = Number(it.fat);
-            if (!Number.isFinite(cal) || cal < 0 || cal > 4000) return null;
-            return {
-              id: `ai-comp-${Date.now()}-${idx}`,
-              name: String(it.name || 'Dish Item').slice(0, 80),
-              adjustmentNote: String(it.adjustmentNote || 'Estimated').slice(0, 50),
-              calories: Math.round(cal),
-              protein: Number.isFinite(pro) && pro >= 0 ? Math.round(pro) : 0,
-              carbs: Number.isFinite(carb) && carb >= 0 ? Math.round(carb) : 0,
-              fat: Number.isFinite(fat) && fat >= 0 ? Math.round(fat) : 0,
-              swaps: Array.isArray(it.swaps) && it.swaps.length
-                ? it.swaps.slice(0, 4).map((s) => ({
-                  name: String(s.name || 'Alternative Dish'),
-                  baseCalories: Math.max(0, Math.round(Number(s.calories || 300))),
-                  baseProtein: Math.max(0, Math.round(Number(s.protein || 20))),
-                  baseCarbs: Math.max(0, Math.round(Number(s.carbs || 30))),
-                  baseFat: Math.max(0, Math.round(Number(s.fat || 10))),
-                }))
-                : HAWKER_CATALOG.uncertain_item.swaps.map((s) => ({ ...s })),
-            };
-          })
-          .filter(Boolean);
+  if (!items.length) {
+    throw new Error('AI returned out-of-range values that could not be verified.');
+  }
 
-        if (!items.length) {
-          throw new Error('AI returned out-of-range values that could not be verified.');
-        }
-
-        return {
-          items,
-          uncertain: Boolean(parsed.uncertain),
-          clarification: String(parsed.clarificationQuestion || '').trim(),
-          openSwapId: null,
-          openEditId: null,
-          engine: `Gemini (${chosenModel})`,
-        };
-      }
+  return {
+    items,
+    uncertain: Boolean(parsed.uncertain),
+    clarification: String(parsed.clarificationQuestion || '').trim(),
+    openSwapId: null,
+    openEditId: null,
+    engine: `Gemini (${chosenModel})`,
+  };
+}
 
       function computeDraftTotals() {
         if (!draftBreakdown || !Array.isArray(draftBreakdown.items)) {
