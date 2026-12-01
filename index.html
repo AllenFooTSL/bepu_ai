@@ -2132,50 +2132,58 @@
       }
 
       async function sendChatMessage(customText = null) {
-        const input = document.getElementById('chat-input');
-        const msg = String(customText !== null ? customText : input.value || '').trim();
-        if (!msg) return;
+  const input = document.getElementById('chat-input');
+  const msg = String(customText !== null ? customText : input.value || '').trim();
+  if (!msg) return;
 
-        if (customText === null) input.value = '';
-        state.chatMessages.push({ role: 'user', text: msg });
-        saveState();
-        renderChat();
+  if (customText === null) input.value = '';
+  state.chatMessages.push({ role: 'user', text: msg });
+  saveState();
+  renderChat();
 
-        let reply = '';
-        const apiKey = String(state.geminiApiKey || '').trim();
-        if (apiKey) {
-          try {
-            const ctx = buildRecordedContextSummary();
-            const chosenModel = SUPPORTED_MODELS.includes(state.geminiModel) ? state.geminiModel : 'gemini-3.5-flash-lite';
-            const prompt = [
-              'You are Bepu, a warm, encouraging food companion with a light, natural Singaporean conversational voice (friendly, never childish or preachy, never shaming).',
-              'Use ONLY the recorded app data below when referencing today’s intake or preferences. Never claim you checked information that is not recorded.',
-              `Weight tracking: Start ${ctx.startWeightLine}, Current ${ctx.currentWeightKg} kg, Target ${ctx.targetWeightLine}.`,
-              `Recorded today: ${ctx.consumedKcal} kcal consumed, ${ctx.calorieTarget} kcal estimated target, ${ctx.remainingKcal} kcal remaining; ${ctx.consumedProtein}g of ${ctx.proteinTarget}g protein.`,
-              `Meals recorded today: ${ctx.mealSummary}.`,
-              `Saved preferences: ${ctx.prefSummary}.`,
-              `User asks: ${msg}`,
-            ].join('\n');
+  let reply = '';
+  try {
+    const ctx = buildRecordedContextSummary();
+    const chosenModel = SUPPORTED_MODELS.includes(state.geminiModel) ? state.geminiModel : 'gemini-3.5-flash-lite';
+    const recentHistory = (state.chatMessages || [])
+      .slice(-8)
+      .map((m) => `${m.role === 'assistant' ? 'Bepu' : 'User'}: ${m.text}`)
+      .join('\n');
 
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const resp = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }] }),
-            });
-            if (resp.ok) {
-              const data = await resp.json();
-              reply = (data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '').trim();
-            }
-          } catch (err) {
-            reply = '';
-          }
-        }
+    const prompt = [
+      'You are Bepu, a warm, encouraging food companion with a light, natural Singaporean conversational voice (friendly, never childish or preachy, never shaming).',
+      'Use ONLY the recorded app data below when referencing today’s intake or preferences. Never claim you checked information that is not recorded.',
+      `Weight tracking: Start ${ctx.startWeightLine}, Current ${ctx.currentWeightKg} kg, Target ${ctx.targetWeightLine}.`,
+      `Recorded today: ${ctx.consumedKcal} kcal consumed, ${ctx.calorieTarget} kcal estimated target, ${ctx.remainingKcal} kcal remaining; ${ctx.consumedProtein}g of ${ctx.proteinTarget}g protein.`,
+      `Meals recorded today: ${ctx.mealSummary}.`,
+      `Saved preferences: ${ctx.prefSummary}.`,
+      recentHistory ? `Recent conversation:\n${recentHistory}` : '',
+      `User asks: ${msg}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
-        state.chatMessages.push({ role: 'assistant', text: reply || generateLocalCoachReply(msg) });
-        saveState();
-        renderChat();
-      }
+    const resp = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: chosenModel,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      }),
+    });
+
+    if (resp.ok) {
+      const data = await resp.json();
+      reply = (data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '').trim();
+    }
+  } catch (err) {
+    reply = '';
+  }
+
+  state.chatMessages.push({ role: 'assistant', text: reply || generateLocalCoachReply(msg) });
+  saveState();
+  renderChat();
+}
 
       function renderPlan() {
         const p = state.profile;
