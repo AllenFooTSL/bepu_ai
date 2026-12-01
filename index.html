@@ -1912,6 +1912,51 @@
           remAfter >= 0 ? `${remAfter} kcal est. left after saving` : `${Math.abs(remAfter)} kcal over est. after saving`;
       }
 
+async function compressMealPhoto(fileOrDataUrl, maxDim = 1024, quality = 0.75) {
+  const img = new Image();
+  const src = typeof fileOrDataUrl === 'string'
+    ? fileOrDataUrl
+    : URL.createObjectURL(fileOrDataUrl);
+
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = reject;
+    img.src = src;
+  });
+
+  if (typeof fileOrDataUrl !== 'string') {
+    URL.revokeObjectURL(src);
+  }
+
+  let { width, height } = img;
+  if (width > maxDim || height > maxDim) {
+    if (width >= height) {
+      height = Math.round((height * maxDim) / width);
+      width = maxDim;
+    } else {
+      width = Math.round((width * maxDim) / height);
+      height = maxDim;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, width, height);
+
+  let currentQuality = quality;
+  let dataUrl = canvas.toDataURL('image/jpeg', currentQuality);
+
+  // Step down JPEG quality slightly if the encoded string is still large
+  while (dataUrl.length > 2_500_000 && currentQuality > 0.45) {
+    currentQuality -= 0.1;
+    dataUrl = canvas.toDataURL('image/jpeg', currentQuality);
+  }
+
+  return dataUrl;
+}
+
       async function handleEstimateMeal() {
         const errBox = document.getElementById('log-error-box');
         errBox.classList.add('hidden');
@@ -1932,7 +1977,15 @@
 
        try {
         try {
-          draftBreakdown = await callGeminiMealBreakdown(textVal, diffVal, draftPhotoDataUrl);
+          let photoToSend = draftPhotoDataUrl;
+        if (photoToSend) {
+          try {
+            photoToSend = await compressMealPhoto(photoToSend, 1024, 0.75);
+          } catch (compErr) {
+            // Fall back to original data URL if canvas compression cannot run
+          }
+        }
+        draftBreakdown = await callGeminiMealBreakdown(textVal, diffVal, photoToSend);
         } catch (apiErr) {
           if (!textVal && !diffVal) {
             draftBreakdown = null;
