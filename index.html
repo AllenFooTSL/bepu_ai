@@ -1930,26 +1930,21 @@
         btn.disabled = true;
         btn.textContent = 'Estimating...';
 
+       try {
         try {
-          const hasKey = Boolean(String(state.geminiApiKey || '').trim());
-          if (hasKey) {
-            try {
-              draftBreakdown = await callGeminiMealBreakdown(textVal, diffVal, draftPhotoDataUrl);
-            } catch (apiErr) {
-              if (!textVal && !diffVal) {
-                draftBreakdown = null;
-                errBox.textContent = `Could not identify the photo via Gemini (${apiErr.message}). Please type the dish name or try again.`;
-                errBox.classList.remove('hidden');
-                renderLog();
-                return;
-              }
-              draftBreakdown = estimateMealLocally(textVal, diffVal, Boolean(draftPhotoDataUrl));
-              errBox.textContent = `Gemini request did not complete (${apiErr.message}). Showing a rough local reference estimate—please review carefully before saving.`;
-              errBox.classList.remove('hidden');
-            }
-          } else {
-            draftBreakdown = estimateMealLocally(textVal, diffVal, Boolean(draftPhotoDataUrl));
+          draftBreakdown = await callGeminiMealBreakdown(textVal, diffVal, draftPhotoDataUrl);
+        } catch (apiErr) {
+          if (!textVal && !diffVal) {
+            draftBreakdown = null;
+            errBox.textContent = `Could not identify the photo via Gemini (${apiErr.message}). Please type the dish name or try again.`;
+            errBox.classList.remove('hidden');
+            renderLog();
+            return;
           }
+          draftBreakdown = estimateMealLocally(textVal, diffVal, Boolean(draftPhotoDataUrl));
+          errBox.textContent = `Gemini request did not complete (${apiErr.message}). Showing a rough local reference estimate—please review carefully before saving.`;
+          errBox.classList.remove('hidden');
+        }
 
           document.getElementById('post-log-verdict-card').classList.add('hidden');
           renderLog();
